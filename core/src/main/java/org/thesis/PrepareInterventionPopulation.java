@@ -92,12 +92,16 @@ public final class PrepareInterventionPopulation {
             scenario.getNetwork().getLinks().size(),
             scenario.getTransitSchedule().getFacilities().size());
 
-        // Build a standard MATSim TripRouter for this modified scenario.
-        // SwissRailRaptor is installed by the normal MATSim transit modules
-        // when transit.routingAlgorithmType=SwissRailRaptor.
-        TripRouter tripRouter =
-            TripRouterFactoryBuilderWithDefaults
+        inspectTruckNetwork(scenario, networkPath, "AFTER SCENARIO LOAD");
+
+        TripRouter tripRouter;
+
+        try {
+            tripRouter = TripRouterFactoryBuilderWithDefaults
                 .createDefaultTripRouterFactoryImpl(scenario).get();
+        } finally {
+            inspectTruckNetwork(scenario, networkPath, "AFTER ROUTER INITIALIZATION");
+        }
         if (tripRouter.getRoutingModule(TransportMode.pt) == null) {
             throw new IllegalStateException("MATSim PT routing module is unavailable");
         }
@@ -222,4 +226,43 @@ public final class PrepareInterventionPopulation {
             || !Objects.equals(access.getLinkId(), route.getStartLinkId())
             || !Objects.equals(egress.getLinkId(), route.getEndLinkId());
     }
+
+    private static void inspectTruckNetwork(Scenario scenario, Path networkPath, String stage) {
+        var raw = org.matsim.core.network.NetworkUtils.createNetwork();
+        new org.matsim.core.network.io.MatsimNetworkReader(raw)
+            .readFile(networkPath.toString());
+
+        var current = scenario.getNetwork();
+
+        long rawCount = raw.getLinks().values().stream()
+            .filter(l -> l.getAllowedModes().contains("truck"))
+            .count();
+
+        long currentCount = current.getLinks().values().stream()
+            .filter(l -> l.getAllowedModes().contains("truck"))
+            .count();
+
+        System.out.printf(
+            "%n[TRUCK DIAGNOSTIC] %s: XML=%d, scenario=%d, total scenario links=%d%n",
+            stage, rawCount, currentCount, current.getLinks().size()
+        );
+
+        for (var link : current.getLinks().values()) {
+            if (!link.getAllowedModes().contains("truck")) {
+                continue;
+            }
+
+            var original = raw.getLinks().get(link.getId());
+
+            if (original == null || !original.getAllowedModes().contains("truck")) {
+                System.out.printf(
+                    "[TRUCK DIAGNOSTIC] Additional truck link: %s, original modes=%s, current modes=%s%n",
+                    link.getId(),
+                    original == null ? "NEW LINK" : original.getAllowedModes(),
+                    link.getAllowedModes()
+                );
+            }
+        }
+    }
 }
+
