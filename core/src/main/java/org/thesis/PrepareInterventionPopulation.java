@@ -5,6 +5,17 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
 
+
+import org.matsim.core.controler.Injector;
+import org.matsim.core.controler.AbstractModule;
+import org.matsim.core.events.EventsManagerModule;
+import org.matsim.core.router.TripRouterModule;
+import org.matsim.core.router.SingleModeNetworksCache;
+import org.matsim.core.router.costcalculators.TravelDisutilityModule;
+import org.matsim.core.trafficmonitoring.TravelTimeCalculatorModule;
+import org.matsim.core.utils.timing.TimeInterpretationModule;
+import org.matsim.core.scenario.ScenarioByInstanceModule;
+
 import org.matsim.api.core.v01.Scenario;
 import org.matsim.api.core.v01.TransportMode;
 import org.matsim.api.core.v01.population.Leg;
@@ -92,16 +103,51 @@ public final class PrepareInterventionPopulation {
             scenario.getNetwork().getLinks().size(),
             scenario.getTransitSchedule().getFacilities().size());
 
-        inspectTruckNetwork(scenario, networkPath, "AFTER SCENARIO LOAD");
+        var injector = Injector.createInjector(config,
+            new TripRouterModule(),
+            new TravelDisutilityModule(),
+            new TravelTimeCalculatorModule(),
+            new EventsManagerModule(),
+            new TimeInterpretationModule(),
+            new AbstractModule() {
+                @Override
+                public void install() {
+                    install(new ScenarioByInstanceModule(scenario));
+                }
+            }
+        );
 
-        TripRouter tripRouter;
+        var injectedNetwork = injector.getInstance(
+            org.matsim.api.core.v01.network.Network.class
+        );
 
-        try {
-            tripRouter = TripRouterFactoryBuilderWithDefaults
-                .createDefaultTripRouterFactoryImpl(scenario).get();
-        } finally {
-            inspectTruckNetwork(scenario, networkPath, "AFTER ROUTER INITIALIZATION");
+        System.out.println("[TRUCK] Same network instance: "
+            + (injectedNetwork == scenario.getNetwork()));
+
+        System.out.println("[TRUCK] Injected truck links: "
+            + injectedNetwork.getLinks().values().stream()
+                .filter(l -> l.getAllowedModes().contains("truck"))
+                .count());
+
+        var cache = injector.getInstance(SingleModeNetworksCache.class);
+        var truckNetwork = cache.getOrCreateSingleModeNetwork("truck");
+
+        System.out.println("[TRUCK] Cached truck links: "
+            + truckNetwork.getLinks().size());
+
+        for (var link : truckNetwork.getLinks().values()) {
+            var original = scenario.getNetwork().getLinks().get(link.getId());
+
+            if (original == null || !original.getAllowedModes().contains("truck")) {
+                System.out.printf(
+                    "[TRUCK] Unexpected link: %s, original modes=%s%n",
+                    link.getId(),
+                    original == null ? "NEW" : original.getAllowedModes()
+                );
+            }
         }
+
+        TripRouter tripRouter = injector.getInstance(TripRouter.class);
         if (tripRouter.getRoutingModule(TransportMode.pt) == null) {
             throw new IllegalStateException("MATSim PT routing module is unavailable");
         }
