@@ -204,16 +204,48 @@ public final class PrepareInterventionPopulation {
                         person,
                         trip.getTripAttributes());
 
-                    // Do not silently turn an existing PT trip into walk when
-                    // PT routing fails: that would change demand during prep.
-                    if (newTrip == null || newTrip.stream().noneMatch(element ->
-                            element instanceof Leg leg
-                                && leg.getRoute() instanceof TransitPassengerRoute)) {
+                    // Accept valid walking-only alternatives returned by the PT router.
+                    // Reject missing routes or unexpected non-PT alternatives.
+                    if (newTrip == null || newTrip.isEmpty()) {
                         throw new IllegalStateException(
-                            "PT reroute did not produce a transit passenger leg for person "
-                            + person.getId() + "; inspect changed stop access and PT availability");
+                            "PT reroute returned no trip for person " + person.getId());
                     }
 
+                    boolean hasPassengerLeg = newTrip.stream().anyMatch(element ->
+                        element instanceof Leg leg
+                            && leg.getRoute() instanceof TransitPassengerRoute);
+
+                    boolean hasLeg = newTrip.stream().anyMatch(element ->
+                        element instanceof Leg);
+
+                    boolean walkingOnly = hasLeg && newTrip.stream()
+                        .filter(element -> element instanceof Leg)
+                        .allMatch(element ->
+                            TransportMode.walk.equals(((Leg) element).getMode())
+                                && ((Leg) element).getRoute() != null);
+
+                    if (!hasPassengerLeg) {
+                        if (!walkingOnly) {
+                            throw new IllegalStateException(
+                                "PT reroute returned an invalid alternative for person "
+                                + person.getId());
+                        }
+
+                        System.out.printf(
+                            "PT_WALK_FALLBACK: person=%s departure=%.1f%n",
+                            person.getId(),
+                            clock.getTime().seconds());
+
+                        for (PlanElement element : newTrip) {
+                            if (element instanceof Leg leg) {
+                                System.out.printf(
+                                    "  mode=%s distance=%.1f travelTime=%.1f%n",
+                                    leg.getMode(),
+                                    leg.getRoute().getDistance(),
+                                    leg.getTravelTime().seconds());
+                            }
+                        }
+                    }
                     TripRouter.insertTrip(
                         plan, trip.getOriginActivity(), newTrip, trip.getDestinationActivity());
                     clock.addElements(newTrip);
